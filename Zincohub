@@ -1,0 +1,723 @@
+--[[
+    SOMBRA x ZINCO — Final Build
+    = سكربتك الأصلي (لودر + ICONS) كما هو
+    = + Dropped Item ESP
+    = + استخراج أسماء الأسلحة تلقائياً من وحدات Arab Spin
+]]
+
+local URL = "https://raw.githubusercontent.com/keluakelua84-cell/ZINCO-V3/refs/heads/main/ZINCO.%20LUA"
+local src = game:HttpGet(URL)
+
+-- ============================================================
+-- [1] ICONS — تعديل سكربتك الأصلي (كما أرسلته أنت، لم يُمسّ)
+-- ============================================================
+local ICONS = [=[
+local SKIP_KEYS = {
+    Description = true, ImageId = true, ItemGUID = true, RarityName = true,
+    AmmoType = true, OverrideAmmoType = true, DisplayName = true,
+}
+
+local labelCache = setmetatable({}, { __mode = "k" })
+local defs, defsAt = {}, 0
+local TRIVIAL_KEYS = {
+    Description = true, ImageId = true, ItemGUID = true, ServerEquippedAt = true,
+    DisplayName = true, Name = true,
+}
+
+local function sig(v)
+    if type(v) == "number" then
+        if v == 0 or v == 1 then return nil end
+        return string.format("n%.4g", v)
+    elseif type(v) == "string" then
+        if v == "" or #v > 24 or v:find("^rbxassetid") or v:find("^{") or v == "melee" then return nil end
+        return "s" .. v
+    end
+    return nil
+end
+
+local function sigSet(tbl)
+    local set, n = {}, 0
+    for k, v in pairs(tbl) do
+        if not TRIVIAL_KEYS[k] then
+            local s = sig(v)
+            if s and not set[s] then
+                set[s] = true
+                n += 1
+            end
+        end
+    end
+    return set, n
+end
+
+local function addDef(name, tbl)
+    if type(name) ~= "string" or name == "" then return end
+    local set, n = sigSet(tbl)
+    if n >= 3 then table.insert(defs, { name = name, set = set, n = n }) end
+end
+
+local function walkDefs(t, name, depth, seen)
+    if type(t) ~= "table" or depth > 3 or seen[t] then return end
+    seen[t] = true
+    local nm = rawget(t, "DisplayName")
+    if type(nm) ~= "string" then nm = rawget(t, "Name") end
+    if type(nm) ~= "string" then nm = name end
+    addDef(nm, t)
+    for k, v in pairs(t) do
+        if type(v) == "table" then
+            walkDefs(v, type(k) == "string" and k or nm, depth + 1, seen)
+        end
+    end
+end
+
+local function buildDefs()
+    defs = {}
+    defsAt = os.clock()
+    labelCache = setmetatable({}, { __mode = "k" })
+    pcall(function()
+        local RS = game:GetService("ReplicatedStorage")
+        local mods = RS:FindFirstChild("Modules")
+        local gm = mods and mods:FindFirstChild("Game")
+        if not gm then return end
+        local mlist = {}
+        local it = gm:FindFirstChild("ItemTypes")
+        if it then
+            for _, m in ipairs(it:GetDescendants()) do
+                if m:IsA("ModuleScript") then table.insert(mlist, m) end
+            end
+        end
+        local cs = gm:FindFirstChild("CrateSystem")
+        local cw = cs and cs:FindFirstChild("Weapons", true)
+        if cw and cw:IsA("ModuleScript") then table.insert(mlist, cw) end
+        for _, m in ipairs(mlist) do
+            local ok, res = pcall(require, m)
+            if ok and type(res) == "table" then pcall(walkDefs, res, m.Name, 0, {}) end
+        end
+    end)
+    local lp = Players.LocalPlayer
+    for _, box in ipairs({ lp.Character, lp:FindFirstChildOfClass("Backpack") }) do
+        if box then
+            for _, t in ipairs(box:GetChildren()) do
+                if t:IsA("Tool") and not t.Name:match("^%d+$") then
+                    addDef(t.Name, t:GetAttributes())
+                end
+            end
+        end
+    end
+end
+
+local function matchName(tool)
+    local set = sigSet(tool:GetAttributes())
+    local best, bestScore = nil, 0
+    for _, d in ipairs(defs) do
+        local score = 0
+        for s in pairs(d.set) do
+            if set[s] then score += 1 end
+        end
+        if score >= 3 and score / d.n >= 0.5 and score > bestScore then
+            best, bestScore = d.name, score
+        end
+    end
+    return best
+end
+
+local function gunName(attrs)
+    local ammo = attrs.OverrideAmmoType or attrs.AmmoType
+    ammo = type(ammo) == "string" and ammo:lower() or ""
+    local rar = attrs.RarityName
+    local mag = tonumber(attrs.MagSize) or 0
+    local dur = tonumber(attrs.Durability) or 0
+    if rar == "Uncommon" and ammo == "pistol" then
+        if mag == 8 then return "C9" end
+        if mag == 10 then return "G3" end
+    end
+    if rar == "Omega" then
+        if mag == 10 then return "AWP" end
+        if dur >= 500 then return "M249" end
+        return "Anaconda"
+    end
+    if rar == "Legendary" then
+        if ammo == "shotgun" then return "Remington" end
+        if ammo == "pistol" then return "MP5" end
+        if ammo == "rifle" then return "AK47 / M16 / AUG" end
+        if ammo:find("arrow") or ammo:find("bolt") then return "Crossbow" end
+        return "RPG"
+    end
+    if rar == "Epic" then
+        if ammo == "shotgun" then return "Double Barrel" end
+        if ammo == "pistol" then return "Skorpion" end
+        if ammo == "rifle" then return mag == 25 and "Draco" or "M24" end
+    end
+    if rar == "Rare" then
+        if ammo == "shotgun" then return "Sawnoff" end
+        if ammo == "rifle" then return "Hunting Rifle" end
+        if ammo == "pistol" then return mag >= 20 and "Micro Uzi" or "Glock / P226" end
+    end
+    local name = ammo ~= "" and (ammo:sub(1, 1):upper() .. ammo:sub(2)) or "Gun"
+    return mag > 0 and (name .. " " .. mag) or name
+end
+
+local function meleeName(attrs)
+    local rar = attrs.RarityName
+    local dur = tonumber(attrs.Durability) or 0
+    if rar == "Legendary" then
+        if dur == 120 then return "Tactical Axe" end
+        if dur == 130 then return "Tactical Shovel" end
+        if dur == 110 then return "Tactical Knife" end
+    end
+    if rar == "Uncommon" and dur == 80 then return "Baseball Bat" end
+    return "Melee"
+end
+
+local KNOWN = {
+    "Anaconda", "M16", "RPG", "AUG", "AK47", "Remington", "Crossbow", "MP5", "M24", "Draco",
+    "Skorpion", "Double Barrel", "Hunting Rifle", "Sawnoff", "Micro Uzi", "P226", "Glock", "G3", "C9", "Taser",
+    "Tactical Axe", "Tactical Shovel", "Tactical Knife", "Sledge Hammer", "Machete", "Barbed Baseball Bat",
+    "Metal Baseball Bat", "Baseball Bat", "Combat Axe", "Shovel", "Rusty Shovel", "Axe", "Crowbar", "Frying Pan",
+    "Wrench", "Switchblade", "Butcher Knife", "Tire Iron", "Hammer", "Shank", "Nailed Wooden Board", "Chair Leg",
+    "Metal Pipe", "Rolling Pin", "Wooden Board", "Bike Lock", "Pool Cue",
+    "Molotov", "Cinder Block", "Grenade", "Jerry Can", "Fire Cracker", "Brick", "Dumbbell Plate", "Bowling Pin",
+    "Jar", "Bottle", "Mug", "Glass", "Spray Can", "Soda Can", "Rock", "Snowball", "Pumpkin Bomb", "Milkshake",
+}
+local KNOWN_NORM = {}
+for _, n in ipairs(KNOWN) do
+    table.insert(KNOWN_NORM, { name = n, key = (n:lower():gsub("[^%w]", "")) })
+end
+
+local function meshName(tool)
+    local counts = {}
+    for _, d in ipairs(tool:GetDescendants()) do
+        if d:IsA("BasePart") or d:IsA("Model") then
+            local prefix = d.Name:match("^Meshes/(.-)_") or d.Name:match("^(.-)_")
+            if prefix then
+                local p = prefix:lower():gsub("[^%w]", "")
+                p = tostring(p)
+                if #p >= 2 then
+                    for _, k in ipairs(KNOWN_NORM) do
+                        if p == k.key or (#k.key >= 3 and p:sub(1, #k.key) == k.key) then
+                            counts[k.name] = (counts[k.name] or 0) + 1
+                        end
+                    end
+                end
+            end
+        end
+    end
+    local best, bestCount = nil, 0
+    for name, c in pairs(counts) do
+        if c > bestCount or (c == bestCount and best and #name > #best) then
+            best, bestCount = name, c
+        end
+    end
+    return best
+end
+
+local function resolveLabel(tool)
+    local attrs = tool:GetAttributes()
+    local dn = attrs.DisplayName
+    if type(dn) == "string" and dn ~= "" then return dn end
+    if tool.ToolTip ~= "" then return tool.ToolTip end
+    if not tool.Name:match("^%d+$") then return tool.Name end
+    if attrs.Locked == true or attrs.IsMeleeFists == true then return "Fists" end
+
+    local mn = meshName(tool)
+    if mn then return mn end
+    local m = matchName(tool)
+    if m then return m end
+
+    if attrs.HealthRestoreAmount ~= nil then return "Heal" end
+    if attrs.StaminaRestoreAmount ~= nil or attrs.SpeedMultiplier ~= nil then return "Energy" end
+    if attrs.MopCashPercentageIncrease ~= nil then return "Mop" end
+    if attrs.MagSize ~= nil or (attrs.AmmoType ~= nil and attrs.Recoil ~= nil) then
+        return gunName(attrs)
+    end
+    for k, v in pairs(attrs) do
+        if not SKIP_KEYS[k] and type(v) == "string" and v ~= "" and v ~= "melee"
+            and not v:find("^rbxassetid") and not v:find("^{") then
+            return (v:gsub("(%l)(%u)", "%1 %2"))
+        end
+    end
+    for _, v in pairs(attrs) do
+        if v == "melee" then return meleeName(attrs) end
+    end
+    if attrs.cone_angle ~= nil then return meleeName(attrs) end
+    return tool.Name
+end
+
+local function toolLabel(tool)
+    if defsAt == 0 or os.clock() - defsAt > 30 then buildDefs() end
+    local c = labelCache[tool]
+    if c and os.clock() - c.t < 8 then return c.text end
+    local text = resolveLabel(tool)
+    labelCache[tool] = { text = text, t = os.clock() }
+    return text
+end
+
+local function buildIcons(o, list)
+    for _, c in ipairs(o.row:GetChildren()) do
+        if not c:IsA("UIListLayout") then c:Destroy() end
+    end
+    for _, entry in ipairs(list) do
+        local tool = entry.tool
+        local slot = Instance.new("Frame")
+        slot.Size = UDim2.fromOffset(38, 38)
+        slot.BackgroundColor3 = Color3.fromRGB(20, 20, 24)
+        slot.BackgroundTransparency = 0.25
+        slot.BorderSizePixel = 0
+        slot.Parent = o.row
+        corner(slot, 6)
+
+        local st = Instance.new("UIStroke")
+        st.Thickness = entry.equipped and 2 or 1
+        st.Color = entry.equipped and Config.Accent or Color3.fromRGB(90, 90, 100)
+        st.Parent = slot
+
+        local function label()
+            local t = Instance.new("TextLabel")
+            t.Size = UDim2.new(1, -4, 1, -4)
+            t.Position = UDim2.fromOffset(2, 2)
+            t.BackgroundTransparency = 1
+            t.Font = Enum.Font.GothamBold
+            t.TextSize = 9
+            t.TextWrapped = true
+            t.TextColor3 = Color3.fromRGB(240, 240, 240)
+            t.Text = toolLabel(tool)
+            t.Parent = slot
+        end
+
+        local tex = tool.TextureId
+        if tex ~= "" and not tex:find("93909275221626", 1, true) then
+            local img = Instance.new("ImageLabel")
+            img.Size = UDim2.new(1, -6, 1, -6)
+            img.Position = UDim2.fromOffset(3, 3)
+            img.BackgroundTransparency = 1
+            img.ScaleType = Enum.ScaleType.Fit
+            img.ImageTransparency = 1
+            img.Image = tex
+            img.Parent = slot
+            task.spawn(function()
+                local t0 = os.clock()
+                while img.Parent and not img.IsLoaded and os.clock() - t0 < 2 do task.wait(0.1) end
+                if not img.Parent then return end
+                if img.IsLoaded then
+                    img.ImageTransparency = 0
+                else
+                    img:Destroy()
+                    label()
+                end
+            end)
+        else
+            label()
+        end
+    end
+end
+
+]=]
+
+-- ============================================================
+-- [2] DROPPED ESP — مع استخراج أسماء الأسلحة تلقائياً
+-- ============================================================
+local DROPPED_ESP = [=[
+-- SOMBRA Dropped Item ESP (self-contained)
+local _P = game:GetService("Players")
+local _W = game:GetService("Workspace")
+local _C = _W.CurrentCamera
+local _LP = _P.LocalPlayer
+local _CG = game:GetService("CoreGui")
+local _RS = game:GetService("ReplicatedStorage")
+
+local _CFG = {
+    Enabled = true,
+    ShowBox = true,
+    ShowName = true,
+    ShowDistance = true,
+    ShowTracer = false,
+    MaxDistance = 500,
+    UpdateRate = 0.12,
+    TextSize = 14,
+    Colors = {
+        Legendary = Color3.fromRGB(255, 180, 0),
+        Epic = Color3.fromRGB(180, 80, 255),
+        Rare = Color3.fromRGB(80, 160, 255),
+        Ammo = Color3.fromRGB(255, 220, 80),
+        Heal = Color3.fromRGB(80, 255, 120),
+        Default = Color3.fromRGB(210, 210, 210),
+    },
+}
+
+-- ---------- اسم السلاح الحقيقي ----------
+local _defs, _defsAt = {}, 0
+local _labelCache = setmetatable({}, { __mode = "k" })
+local _TRIVIAL = {Description=true, ImageId=true, ItemGUID=true, ServerEquippedAt=true, DisplayName=true, Name=true}
+
+local function _sig(v)
+    if type(v) == "number" then
+        if v == 0 or v == 1 then return nil end
+        return string.format("n%.4g", v)
+    elseif type(v) == "string" then
+        if v == "" or #v > 24 or v:find("^rbxassetid") or v:find("^{") or v == "melee" then return nil end
+        return "s" .. v
+    end
+    return nil
+end
+
+local function _sigSet(tbl)
+    local set, n = {}, 0
+    for k, v in pairs(tbl) do
+        if not _TRIVIAL[k] then
+            local s = _sig(v)
+            if s and not set[s] then set[s] = true; n += 1 end
+        end
+    end
+    return set, n
+end
+
+local function _addDef(name, tbl)
+    if type(name) ~= "string" or name == "" then return end
+    local set, n = _sigSet(tbl)
+    if n >= 3 then table.insert(_defs, {name=name, set=set, n=n, rarity=tbl.RarityName}) end
+end
+
+local function _walkDefs(t, name, depth, seen)
+    if type(t) ~= "table" or depth > 3 or seen[t] then return end
+    seen[t] = true
+    local nm = rawget(t, "DisplayName") or rawget(t, "Name") or name
+    _addDef(nm, t)
+    for k, v in pairs(t) do
+        if type(v) == "table" then
+            _walkDefs(v, type(k) == "string" and k or nm, depth + 1, seen)
+        end
+    end
+end
+
+local function _buildDefs()
+    _defs = {}
+    _defsAt = os.clock()
+    _labelCache = setmetatable({}, { __mode = "k" })
+    pcall(function()
+        local mods = _RS:FindFirstChild("Modules")
+        local gm = mods and mods:FindFirstChild("Game")
+        if not gm then return end
+        local mlist = {}
+        local it = gm:FindFirstChild("ItemTypes")
+        if it then
+            for _, m in ipairs(it:GetDescendants()) do
+                if m:IsA("ModuleScript") then table.insert(mlist, m) end
+            end
+        end
+        local cs = gm:FindFirstChild("CrateSystem")
+        local cw = cs and cs:FindFirstChild("Weapons", true)
+        if cw and cw:IsA("ModuleScript") then table.insert(mlist, cw) end
+        for _, m in ipairs(mlist) do
+            local ok, res = pcall(require, m)
+            if ok and type(res) == "table" then pcall(_walkDefs, res, m.Name, 0, {}) end
+        end
+    end)
+    for _, box in ipairs({_LP.Character, _LP:FindFirstChildOfClass("Backpack")}) do
+        if box then
+            for _, t in ipairs(box:GetChildren()) do
+                if t:IsA("Tool") and not t.Name:match("^%d+$") then
+                    _addDef(t.Name, t:GetAttributes())
+                end
+            end
+        end
+    end
+end
+
+local function _matchName(tool)
+    local set = _sigSet(tool:GetAttributes())
+    local best, bestScore = nil, 0
+    for _, d in ipairs(_defs) do
+        local score = 0
+        for s in pairs(d.set) do
+            if set[s] then score += 1 end
+        end
+        if score >= 3 and score / d.n >= 0.5 and score > bestScore then
+            best, bestScore = d.name, score
+        end
+    end
+    return best
+end
+
+local _KNOWN = {
+    "Anaconda","M16","RPG","AUG","AK47","Remington","Crossbow","MP5","M24","Draco",
+    "Skorpion","Double Barrel","Hunting Rifle","Sawnoff","Micro Uzi","P226","Glock","G3","C9","Taser",
+    "Tactical Axe","Tactical Shovel","Tactical Knife","Sledge Hammer","Machete","Baseball Bat",
+    "Combat Axe","Shovel","Axe","Crowbar","Frying Pan","Wrench","Switchblade","Butcher Knife",
+}
+local _KN = {}
+for _, n in ipairs(_KNOWN) do table.insert(_KN, {name=n, key=(n:lower():gsub("[^%w]",""))}) end
+
+local function _meshName(tool)
+    local counts = {}
+    for _, d in ipairs(tool:GetDescendants()) do
+        if d:IsA("BasePart") or d:IsA("Model") then
+            local prefix = d.Name:match("^Meshes/(.-)_") or d.Name:match("^(.-)_")
+            if prefix then
+                local p = tostring(prefix:lower():gsub("[^%w]", ""))
+                if #p >= 2 then
+                    for _, k in ipairs(_KN) do
+                        if p == k.key or (#k.key >= 3 and p:sub(1, #k.key) == k.key) then
+                            counts[k.name] = (counts[k.name] or 0) + 1
+                        end
+                    end
+                end
+            end
+        end
+    end
+    local best, bestCount = nil, 0
+    for name, c in pairs(counts) do
+        if c > bestCount then best, bestCount = name, c end
+    end
+    return best
+end
+
+local function _resolveLabel(tool)
+    local attrs = tool:GetAttributes()
+    if type(attrs.DisplayName) == "string" and attrs.DisplayName ~= "" then return attrs.DisplayName end
+    if tool.ToolTip ~= "" then return tool.ToolTip end
+    if not tool.Name:match("^%d+$") then return tool.Name end
+    local mn = _meshName(tool)
+    if mn then return mn end
+    local m = _matchName(tool)
+    if m then return m end
+    if attrs.MagSize or attrs.AmmoType then
+        local ammo = tostring(attrs.AmmoType or "gun")
+        return ammo:sub(1,1):upper() .. ammo:sub(2)
+    end
+    return tool.Name
+end
+
+local function _label(tool)
+    if _defsAt == 0 or os.clock() - _defsAt > 30 then _buildDefs() end
+    local c = _labelCache[tool]
+    if c and os.clock() - c.t < 8 then return c.text, c.rarity end
+    local text = _resolveLabel(tool)
+    -- معرفة الندرة من الـ defs المطابق
+    local rarity = nil
+    local set = _sigSet(tool:GetAttributes())
+    for _, d in ipairs(_defs) do
+        if d.name == text then rarity = d.rarity; break end
+    end
+    _labelCache[tool] = {text=text, rarity=rarity, t=os.clock()}
+    return text, rarity
+end
+
+local function _colorFor(name, rarity)
+    if rarity == "Legendary" or rarity == "Omega" then return _CFG.Colors.Legendary end
+    if rarity == "Epic" then return _CFG.Colors.Epic end
+    if rarity == "Rare" or rarity == "Uncommon" then return _CFG.Colors.Rare end
+    local lower = name:lower()
+    if lower:find("ammo") or lower:find("mag") then return _CFG.Colors.Ammo end
+    if lower:find("heal") or lower:find("med") then return _CFG.Colors.Heal end
+    return _CFG.Colors.Default
+end
+
+-- ---------- اكتشاف العناصر المرمية ----------
+local function _isDropped(obj)
+    if not obj or not obj.Parent then return false end
+    if obj:IsA("Tool") then
+        local par = obj.Parent
+        if par and par:IsA("Model") and _P:GetPlayerFromCharacter(par) then return false end
+        return true
+    end
+    if obj:IsA("Model") then
+        local n = obj.Name:lower()
+        if n:find("drop") or n:find("loot") then return true end
+        local part = obj:FindFirstChildWhichIsA("BasePart", true)
+        if part and not _P:GetPlayerFromCharacter(obj) then
+            if obj:FindFirstChildWhichIsA("Tool", true) then return true end
+        end
+    end
+    return false
+end
+
+local function _pos(obj)
+    if obj:IsA("BasePart") then return obj.Position end
+    local part = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+    return part and part.Position or nil
+end
+
+local _espData = {}
+
+local function _create(obj)
+    local box = Drawing.new("Square")
+    box.Thickness = 1; box.Filled = false; box.Transparency = 1; box.Visible = false
+    local name = Drawing.new("Text")
+    name.Size = _CFG.TextSize; name.Center = true; name.Outline = true; name.Font = 2
+    name.Transparency = 1; name.Visible = false
+    local dist = Drawing.new("Text")
+    dist.Size = 12; dist.Center = true; dist.Outline = true; dist.Font = 2
+    dist.Transparency = 1; dist.Visible = false
+    local tracer = Drawing.new("Line")
+    tracer.Thickness = 1; tracer.Transparency = 1; tracer.Visible = false
+    _espData[obj] = {box=box, name=name, dist=dist, tracer=tracer}
+end
+
+local function _remove(obj)
+    local d = _espData[obj]
+    if d then
+        d.box:Remove(); d.name:Remove(); d.dist:Remove(); d.tracer:Remove()
+        _espData[obj] = nil
+    end
+end
+
+local function _w2s(pos)
+    local sp, on = _C:WorldToViewportPoint(pos)
+    return Vector2.new(sp.X, sp.Y), on, sp.Z
+end
+
+local function _update()
+    local char = _LP.Character
+    local myPos = char and char:FindFirstChild("HumanoidRootPart") and char.HumanoidRootPart.Position
+    if not myPos then return end
+    local current = {}
+    local ss = _C.ViewportSize
+
+    for _, obj in ipairs(_W:GetDescendants()) do
+        if _isDropped(obj) then
+            current[obj] = true
+            if not _espData[obj] then _create(obj) end
+            local d = _espData[obj]
+            local pos = _pos(obj)
+            if pos then
+                local dist = (pos - myPos).Magnitude
+                if dist <= _CFG.MaxDistance then
+                    local sp, on, depth = _w2s(pos)
+                    if on and depth > 0 then
+                        local size = math.clamp(1200/dist, 12, 90)
+                        local labelText, rarity = _label(obj)
+                        local color = _colorFor(labelText, rarity)
+
+                        d.box.Size = Vector2.new(size, size)
+                        d.box.Position = sp - Vector2.new(size/2, size/2)
+                        d.box.Color = color
+                        d.box.Visible = _CFG.ShowBox
+
+                        d.name.Text = labelText
+                        d.name.Position = sp - Vector2.new(0, size/2 + 18)
+                        d.name.Color = color
+                        d.name.Visible = _CFG.ShowName
+
+                        d.dist.Text = string.format("[%d m]", math.floor(dist))
+                        d.dist.Position = sp + Vector2.new(0, size/2 + 4)
+                        d.dist.Color = Color3.fromRGB(220,220,220)
+                        d.dist.Visible = _CFG.ShowDistance
+
+                        if _CFG.ShowTracer then
+                            d.tracer.From = Vector2.new(ss.X/2, ss.Y)
+                            d.tracer.To = sp
+                            d.tracer.Color = color
+                            d.tracer.Visible = true
+                        else
+                            d.tracer.Visible = false
+                        end
+                    else
+                        d.box.Visible = false; d.name.Visible = false
+                        d.dist.Visible = false; d.tracer.Visible = false
+                    end
+                else
+                    d.box.Visible = false; d.name.Visible = false
+                    d.dist.Visible = false; d.tracer.Visible = false
+                end
+            end
+        end
+    end
+
+    for obj, _ in pairs(_espData) do
+        if not current[obj] or not obj.Parent then _remove(obj) end
+    end
+end
+
+-- ---------- واجهة صغيرة ----------
+local function _ui()
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "SOMBRA_DroppedESP"
+    gui.ResetOnSpawn = false
+    gui.Parent = _CG
+
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.fromOffset(180, 120)
+    frame.Position = UDim2.new(0, 10, 0, 10)
+    frame.BackgroundColor3 = Color3.fromRGB(15,15,20)
+    frame.BackgroundTransparency = 0.15
+    frame.BorderSizePixel = 0
+    frame.Parent = gui
+    Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+
+    local t = Instance.new("TextLabel")
+    t.Size = UDim2.new(1, 0, 0, 28)
+    t.BackgroundTransparency = 1
+    t.Text = "Dropped ESP"
+    t.TextColor3 = Color3.fromRGB(255,180,0)
+    t.Font = Enum.Font.GothamBold
+    t.TextSize = 14
+    t.Parent = frame
+
+    local function toggle(text, y, def, cb)
+        local b = Instance.new("TextButton")
+        b.Size = UDim2.new(1, -16, 0, 24)
+        b.Position = UDim2.fromOffset(8, y)
+        b.BackgroundColor3 = Color3.fromRGB(30,30,40)
+        b.BorderSizePixel = 0
+        b.Text = text .. ": " .. (def and "ON" or "OFF")
+        b.TextColor3 = Color3.fromRGB(230,230,230)
+        b.Font = Enum.Font.Gotham
+        b.TextSize = 12
+        b.Parent = frame
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 4)
+        local st = def
+        b.MouseButton1Click:Connect(function()
+            st = not st
+            b.Text = text .. ": " .. (st and "ON" or "OFF")
+            cb(st)
+        end)
+    end
+
+    toggle("Box", 34, _CFG.ShowBox, function(v) _CFG.ShowBox = v end)
+    toggle("Name", 62, _CFG.ShowName, function(v) _CFG.ShowName = v end)
+    toggle("Distance", 90, _CFG.ShowDistance, function(v) _CFG.ShowDistance = v end)
+end
+
+task.spawn(function()
+    while _CFG.Enabled do
+        pcall(_update)
+        task.wait(_CFG.UpdateRate)
+    end
+end)
+
+pcall(_ui)
+
+getgenv().SOMBRA_DroppedESP = {
+    Config = _CFG,
+    Toggle = function(s)
+        _CFG.Enabled = s
+        if not s then for o,_ in pairs(_espData) do _remove(o) end end
+    end
+}
+
+print("[SOMBRA] Dropped Item ESP loaded (auto weapon naming)")
+]=]
+
+-- ============================================================
+-- [3] تطبيق ICONS على src الأصلي (كما في سكربتك)
+-- ============================================================
+local s = src:find("local function buildIcons", 1, true)
+local e = src:find("local function updateInventory", 1, true)
+if s and e then
+    src = src:sub(1, s - 1) .. ICONS .. src:sub(e)
+end
+
+-- ============================================================
+-- [4] حقن ESP داخل src قبل loadstring
+-- ============================================================
+local marker = "loadstring(src)()"
+if src:find(marker, 1, true) then
+    src = src:gsub(marker, DROPPED_ESP .. "\n\n" .. marker, 1)
+else
+    src = src .. "\n\n" .. DROPPED_ESP
+end
+
+-- ============================================================
+-- [5] تشغيل
+-- ============================================================
+loadstring(src)()
+print("[SOMBRA] All modules loaded successfully")
